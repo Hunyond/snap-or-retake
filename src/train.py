@@ -60,6 +60,8 @@ def pixel_stats(ds: Photos, n: int = 200) -> tuple[float, float]:
     return float(x.mean()), float(x.std())
 
 
+
+# I have read all the comments and tidied up the code because I could not understand it :(
 def main() -> None:
     ap = argparse.ArgumentParser(description="Train the reference model")
     ap.add_argument("--fold", required=True, help="a fold number to validate on, or 'all'")
@@ -68,35 +70,33 @@ def main() -> None:
     ap.add_argument("--out", default="models/reference")
     a = ap.parse_args()
 
-    # --- 1. Config and seed. Every number that changes the result comes from
-    # the config; --seed exists only to measure how much the score moves
-    # between seeds (a rerun with another seed is not an experiment step).
-    cfg = load_config(a.config) if a.config else load_config()
+    # the config; --seed exists only to measure how much the score moves (a rerun with another seed is not an experiment step).
+    config = load_config(a.config) if a.config else load_config()
     if a.seed is not None:
-        cfg["seed"] = a.seed
-    d, t = cfg["data"], cfg["train"]
-    # The run's name ends up in every file it writes; keep it unique if you
-    # change something that is not in it (or pass another --out).
-    name = f"smallcnn_{d['image_size']}_fold{a.fold}_seed{cfg['seed']}"
+        config["seed"] = a.seed
+    data_config, train_config = config["data"], config["train"]
+
+    name = f"smallcnn_{data_config['image_size']}_fold{a.fold}_seed{config['seed']}"
     # Weights & Biases, before the seed is set: whatever the logging does, it
     # cannot change a random number the training draws. The --out folder is
     # the group, so the four fold runs of one experiment sit together.
-    tracking.start({**cfg, "fold": a.fold, "out": a.out}, name, group=Path(a.out).name,
+    tracking.start({**config, "fold": a.fold, "out": a.out}, name, group=Path(a.out).name,
                    job_type="all" if a.fold == "all" else "fold")
-    seed_everything(cfg["seed"])
+    seed_everything(config["seed"])
 
     # --- 2. Folds. Every unit of `group_strict` lands whole in one fold, so no
     # page and no layout is on both sides of the split. The assignment is
     # deterministic: the same train.csv gives the same folds on every machine,
     # which is what makes fold scores comparable between your runs.
-    df = train_table(cfg)
-    df["fold"] = assign_folds(df, cfg["split"]["column"], cfg["split"]["n_folds"])
+
+    df = train_table(config)
+    df["fold"] = assign_folds(df, config["split"]["column"], config["split"]["n_folds"])
     if a.fold == "all":
-        tr, va = df, df.iloc[:0]                    # everything trains, nothing validates
+        train_data, validation_data = df, df.iloc[:0]                    # everything trains, nothing validates
     else:
-        k = int(a.fold)
-        tr, va = df[df["fold"] != k], df[df["fold"] == k]
-    print(f"{name}: {len(tr)} training photographs, {len(va)} validation")
+        number_of_folds = int(a.fold)
+        train_data, validation_data = df[df["fold"] != number_of_folds], df[df["fold"] == number_of_folds]
+    print(f"{name}: {len(train_data)} training photographs, {len(validation_data)} validation")
 
     # --- 3. Data loaders. They read the 1024 px copies written by prepare.py
     # (run it first) and letterbox them to image_size grey squares. Only the
@@ -105,44 +105,44 @@ def main() -> None:
     # photographs. The generator seeds the shuffling, worker_init the
     # augmentation in each worker process.
     def loader(rows, augment):
-        ds = Photos([cache_path(cfg, "train", i) for i in rows["image_id"]], rows[TARGET],
-                    size=d["image_size"], augment=augment, max_shift=t["max_shift"])
-        g = torch.Generator().manual_seed(cfg["seed"])
-        return DataLoader(ds, batch_size=t["batch_size"], shuffle=augment, drop_last=augment,
-                          num_workers=t["num_workers"], pin_memory=True, generator=g,
-                          worker_init_fn=worker_init, persistent_workers=t["num_workers"] > 0)
+        ds = Photos([cache_path(config, "train", i) for i in rows["image_id"]], rows[TARGET],
+                    size=data_config["image_size"], augment=augment, max_shift=train_config["max_shift"])
+        
+        g = torch.Generator().manual_seed(config["seed"])
 
-    train_dl = loader(tr, augment=True)
-    val_dl = loader(va, augment=False) if len(va) else None
+        return DataLoader(ds, batch_size=train_config["batch_size"], shuffle=augment, drop_last=augment,
+                          num_workers=train_config["num_workers"], pin_memory=True, generator=g,
+                          worker_init_fn=worker_init, persistent_workers=train_config["num_workers"] > 0)
 
-    # --- 4. The network. `prior` sets the output bias so that the untrained
-    # network already predicts the training mean. The input statistics are
+    train_dl = loader(train_data, augment=True)
+    val_dl = loader(validation_data, augment=False) if len(validation_data) else None
+
+    # --- 4. The network.  The input statistics are
     # measured on the training photographs of this run only (never on the
     # validation fold) and stored inside the model, so they travel with the
     # checkpoint and predict.py applies exactly the same standardisation.
     dev = device()
-    model = build_model(cfg, prior=float(tr[TARGET].mean()))
-    mean, std = pixel_stats(Photos([cache_path(cfg, "train", i) for i in tr["image_id"]],
-                                   size=d["image_size"]))
+    model = build_model(config, prior=float(train_data[TARGET].mean()))
+    mean, std = pixel_stats(Photos([cache_path(config, "train", i) for i in train_data  ["image_id"]],
+                                   size=data_config["image_size"]))
     model.in_mean.fill_(mean)
     model.in_std.fill_(std)
     model.to(dev)
 
-    # --- 5. Optimiser and schedule. AdamW with decoupled weight decay; the
     # scheduler is stepped after every batch, so `total` counts batches.
-    opt = torch.optim.AdamW(param_groups(model, t["weight_decay"]), lr=t["lr"])
-    total = t["epochs"] * len(train_dl)
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: lr_at(s, total, t["warmup"]))
+    opt = torch.optim.AdamW(param_groups(model, train_config["weight_decay"]), lr=train_config["lr"])
+    total = train_config["epochs"] * len(train_dl)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: lr_at(s, total, train_config["warmup"]))
 
     log = []
-    for epoch in range(1, t["epochs"] + 1):
+    for epoch in range(1, train_config["epochs"] + 1):
         model.train()                               # BatchNorm uses batch statistics
         start, losses = time.time(), []
         for x, y in train_dl:
             x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
             # The forward pass in bfloat16 where the GPU supports it (faster,
             # half the memory); the loss in full precision.
-            with autocast(dev, t["amp"]):
+            with autocast(dev, train_config["amp"]):
                 logit = model(x)
             # MSE on the sigmoid of the logit (src/loss.py): the prediction
             # stays in [0, 1] like the label, the loss is the square of the metric.
@@ -161,7 +161,7 @@ def main() -> None:
         row = {"epoch": epoch, "train_rmse": math.sqrt(np.mean(losses)),
                "seconds": round(time.time() - start)}
         if val_dl is not None:
-            row["val_rmse"] = rmse(va[TARGET], predict(model, val_dl, t["amp"]))
+            row["val_rmse"] = rmse(validation_data[TARGET], predict(model, val_dl, train_config["amp"]))
         log.append(row)
         tracking.log({**row, "lr": sched.get_last_lr()[0]})
         print("  " + "  ".join(f"{k} {v:.4f}" if isinstance(v, float) else f"{k} {v}"
@@ -174,7 +174,7 @@ def main() -> None:
     # network and image size from the checkpoint alone.
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    torch.save({"config": cfg, "state_dict": model.state_dict(), "fold": a.fold},
+    torch.save({"config": config, "state_dict": model.state_dict(), "fold": a.fold},
                out / f"{name}.pt")
     pd.DataFrame(log).to_csv(out / f"{name}_log.csv", index=False)
     summary = {}
@@ -182,8 +182,8 @@ def main() -> None:
         # One row per validation photograph: label, prediction and the columns
         # you need for error analysis. Pool the four folds' files for the
         # out-of-fold RMSE in EXPERIMENTS.md.
-        p = predict(model, val_dl, t["amp"])
-        res = va[["image_id", TARGET, "eval_ok", "family"]].assign(pred=p)
+        p = predict(model, val_dl, train_config["amp"])
+        res = validation_data[["image_id", TARGET, "eval_ok", "family"]].assign(pred=p)
         res.to_csv(out / f"{name}_val.csv", index=False)
         # The reported score leaves out the 47 photographs with eval_ok = 0,
         # uploaded heavily downscaled (fine for training, not for measuring;

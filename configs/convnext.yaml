@@ -1,0 +1,37 @@
+# ConvNeXt (models/convnext.py): step 2 (lr 1e-3, dropout 0.2) with a small ConvNeXt from scratch.
+# python scripts/sanity.py --config configs/convnext.yaml
+# python -m src.train --fold 0 --config configs/convnext.yaml --out models/convnext
+
+seed: 42
+
+data:
+  raw: data/raw                  # train.csv, train/, test/, sample_submission.csv
+  work: data/work/reference      # resized copies, written by prepare.py
+  cache_size: 1024               # long side of the resized copies
+  image_size: 768                # the network sees a grey square of this size, page letterboxed
+
+split:
+  column: group_strict           # never split at random: see the README
+  n_folds: 4                     # the 6 strict units of the training set in 4 folds
+
+model:
+  arch: convnext                 # models/convnext.py; leave out for SmallCNN
+  widths: [24, 48, 96, 192]      # channels of the four stages
+  depths: [2, 2, 4, 2]           # ConvNeXt blocks per stage
+  stem_kernel: 4                 # patchify stem: 4 x 4, stride 4, 768 px -> 192 px map
+  dropout: 0.2                   # before the head
+  drop_path: 0.1                 # stochastic depth, rising to this in the last block
+  layer_scale: 1.0e-6            # initial per-channel scale of each block's branch
+
+train:
+  epochs: 12
+  batch_size: 32
+  lr: 1.0e-3
+  weight_decay: 0.05             # AdamW, on weights only; biases and norms get none
+  warmup: 0.1                    # fraction of the steps with a linearly rising learning rate
+  max_shift: 16                  # augmentation: mirror and shift only, never blur or brightness
+  amp: true                      # bfloat16 on a GPU that supports it, ignored elsewhere
+  num_workers: 4
+
+wandb:
+  project: snap-or-retake        # where train.py logs; WANDB_MODE in .env turns it offline or off

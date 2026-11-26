@@ -19,7 +19,7 @@ model:
   widths: [8, 16, 32, 64]        # the stem's width, then one conv-pool block per further width
   stem_stride: 4
   stem_kernel: 7
-  dropout: 0.0
+  dropout: 0.2
 
 train:
   epochs: 12

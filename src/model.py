@@ -64,14 +64,26 @@ class SmallCNN(nn.Module):
         return self.head(self.drop(f)).squeeze(1)
 
 
-def build_model(cfg: dict, prior: float = 0.5) -> SmallCNN:
+def build_model(cfg: dict, prior: float = 0.5, pretrained: bool = True) -> nn.Module:
+    """`pretrained=False` skips downloading ImageNet weights: for loading a checkpoint, which has its own."""
     m = cfg["model"]
+    if m.get("arch") == "table_resnet18":
+        from models.table_resnet import TableResNet18
+        return TableResNet18(m["dropout"], pretrained=pretrained, prior=prior)
+    if m.get("arch") == "convnext_pretrained":
+        from models.convnext import PretrainedConvNeXt
+        return PretrainedConvNeXt(m["variant"], m["dropout"], m.get("drop_path", 0.1),
+                                  m.get("checkpoint", False), pretrained=pretrained, prior=prior)
+    if m.get("arch", "smallcnn") == "convnext":
+        from models.convnext import ConvNeXt
+        return ConvNeXt(m["widths"], m["depths"], m["stem_kernel"], m["dropout"],
+                        m.get("drop_path", 0.0), m.get("layer_scale", 1e-6), prior)
     return SmallCNN(m["widths"], m["stem_stride"], m["stem_kernel"], m["dropout"], prior)
 
 
 def load_checkpoint(path: str | Path) -> tuple[nn.Module, dict]:
     ck = torch.load(path, map_location="cpu", weights_only=False)
     cfg = ck["config"]
-    model = build_model(cfg)
+    model = build_model(cfg, pretrained=False)     # offline: every weight comes from the checkpoint
     model.load_state_dict(ck["state_dict"])
     return model, cfg

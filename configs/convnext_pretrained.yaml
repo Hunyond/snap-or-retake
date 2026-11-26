@@ -1,0 +1,35 @@
+# Pretrained ConvNeXt-Tiny (models/convnext.py, PretrainedConvNeXt), fine-tuned from ImageNet.
+# python scripts/sanity.py --config configs/convnext_pretrained.yaml
+# python -m src.train --fold 0 --config configs/convnext_pretrained.yaml --out models/convnext_pretrained
+
+seed: 42
+
+data:
+  raw: data/raw                  # train.csv, train/, test/, sample_submission.csv
+  work: data/work/reference      # resized copies, written by prepare.py
+  cache_size: 1024               # long side of the resized copies
+  image_size: 768                # the network sees a grey square of this size, page letterboxed
+
+split:
+  column: group_strict           # never split at random: see the README
+  n_folds: 4                     # the 6 strict units of the training set in 4 folds
+
+model:
+  arch: convnext_pretrained      # torchvision's ImageNet ConvNeXt, grey stem, our head
+  variant: convnext_tiny         # 28 M weights; convnext_small / _base do not fit 6 GB at 768 px
+  dropout: 0.2                   # before the head
+  drop_path: 0.1                 # stochastic depth inside the backbone
+  checkpoint: true               # gradient checkpointing: batch 8 at 768 px in ~3 GB
+
+train:
+  epochs: 8                      # a pretrained network needs fewer passes; ~180 steps each
+  batch_size: 8                  # 8 x 768 px is what fits; LayerNorm does not mind small batches
+  lr: 1.0e-4                     # fine-tuning: ten times below the from-scratch rate
+  weight_decay: 0.05             # AdamW, on weights only; biases and norms get none
+  warmup: 0.1                    # fraction of the steps with a linearly rising learning rate
+  max_shift: 16                  # augmentation: mirror and shift only, never blur or brightness
+  amp: true                      # bfloat16 on a GPU that supports it, ignored elsewhere
+  num_workers: 4
+
+wandb:
+  project: snap-or-retake        # where train.py logs; WANDB_MODE in .env turns it offline or off

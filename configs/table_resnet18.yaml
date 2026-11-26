@@ -1,0 +1,32 @@
+# ResNet-18 pretrained on document pages (models/table_resnet.py: the Table Transformer's backbone), fine-tuned.
+# python scripts/sanity.py --config configs/table_resnet18.yaml
+# python -m src.train --fold 0 --config configs/table_resnet18.yaml --out models/table_resnet18
+
+seed: 42
+
+data:
+  raw: data/raw                  # train.csv, train/, test/, sample_submission.csv
+  work: data/work/reference      # resized copies, written by prepare.py
+  cache_size: 1024               # long side of the resized copies
+  image_size: 768                # the network sees a grey square of this size, page letterboxed
+
+split:
+  column: group_strict           # never split at random: see the README
+  n_folds: 4                     # the 6 strict units of the training set in 4 folds
+
+model:
+  arch: table_resnet18           # microsoft/table-transformer-detection's ResNet-18, grey stem, our head
+  dropout: 0.2                   # before the head
+
+train:
+  epochs: 8                      # a pretrained network needs fewer passes
+  batch_size: 16                 # BatchNorm wants more than 8; ~2.4 GB on the GPU at 768 px
+  lr: 1.0e-4                     # fine-tuning: ten times below the from-scratch rate
+  weight_decay: 0.05             # AdamW, on weights only; biases and norms get none
+  warmup: 0.1                    # fraction of the steps with a linearly rising learning rate
+  max_shift: 16                  # augmentation: mirror and shift only, never blur or brightness
+  amp: true                      # bfloat16 on a GPU that supports it, ignored elsewhere
+  num_workers: 4
+
+wandb:
+  project: snap-or-retake        # where train.py logs; WANDB_MODE in .env turns it offline or off

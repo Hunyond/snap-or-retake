@@ -46,6 +46,7 @@ Thumbs.db
 
 # Secrets. Kaggle tokens and API keys do not belong in a public repository.
 .env
+.env.example
 kaggle.json
 
 # Model and dataset caches that torch and huggingface download into the project
