@@ -76,7 +76,7 @@ def main() -> None:
         config["seed"] = a.seed
     data_config, train_config = config["data"], config["train"]
 
-    name = f"smallcnn_{data_config['image_size']}_fold{a.fold}_seed{config['seed']}"
+    name = f"{config['model'].get('name', 'smallcnn')}_{data_config['image_size']}_fold{a.fold}_seed{config['seed']}"
     # Weights & Biases, before the seed is set: whatever the logging does, it
     # cannot change a random number the training draws. The --out folder is
     # the group, so the four fold runs of one experiment sit together.
@@ -123,14 +123,16 @@ def main() -> None:
     # checkpoint and predict.py applies exactly the same standardisation.
     dev = device()
     model = build_model(config, prior=float(train_data[TARGET].mean()))
-    mean, std = pixel_stats(Photos([cache_path(config, "train", i) for i in train_data  ["image_id"]],
-                                   size=data_config["image_size"]))
-    model.in_mean.fill_(mean)
-    model.in_std.fill_(std)
+    if hasattr(model, "in_mean"):                   # a pretrained network brings its own statistics
+        mean, std = pixel_stats(Photos([cache_path(config, "train", i) for i in train_data["image_id"]],
+                                       size=data_config["image_size"]))
+        model.in_mean.fill_(mean)
+        model.in_std.fill_(std)
     model.to(dev)
 
     # scheduler is stepped after every batch, so `total` counts batches.
-    opt = torch.optim.AdamW(param_groups(model, train_config["weight_decay"]), lr=train_config["lr"])
+    opt = torch.optim.AdamW(param_groups(model, train_config["weight_decay"], train_config["lr"], train_config.get("backbone_lr", 1.0)),
+                            lr=train_config["lr"])
     total = train_config["epochs"] * len(train_dl)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: lr_at(s, total, train_config["warmup"]))
 
@@ -140,24 +142,21 @@ def main() -> None:
         start, losses = time.time(), []
         for x, y in train_dl:
             x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
+
             # The forward pass in bfloat16 where the GPU supports it (faster,
-            # half the memory); the loss in full precision.
+            # half the memory);
             with autocast(dev, train_config["amp"]):
                 logit = model(x)
-            # MSE on the sigmoid of the logit (src/loss.py): the prediction
-            # stays in [0, 1] like the label, the loss is the square of the metric.
+
             loss = loss_fn(logit, y)
             opt.zero_grad(set_to_none=True)
             loss.backward()
-            # Clipping the gradient norm at 1 stops a single bad batch from
-            # making a huge step; in a normal step it does nothing.
+
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             sched.step()
             losses.append(loss.item())
-        # train_rmse is measured on augmented photographs while the weights were
-        # still changing, so it is only a rough guide; val_rmse (fold runs) is
-        # computed after the epoch on every photograph of the held-out fold.
+
         row = {"epoch": epoch, "train_rmse": math.sqrt(np.mean(losses)),
                "seconds": round(time.time() - start)}
         if val_dl is not None:
@@ -182,8 +181,8 @@ def main() -> None:
         # One row per validation photograph: label, prediction and the columns
         # you need for error analysis. Pool the four folds' files for the
         # out-of-fold RMSE in EXPERIMENTS.md.
-        p = predict(model, val_dl, train_config["amp"])
-        res = validation_data[["image_id", TARGET, "eval_ok", "family"]].assign(pred=p)
+        validation_pred = predict(model, val_dl, train_config["amp"])
+        res = validation_data[["image_id", TARGET, "eval_ok", "family"]].assign(pred=validation_pred)
         res.to_csv(out / f"{name}_val.csv", index=False)
         # The reported score leaves out the 47 photographs with eval_ok = 0,
         # uploaded heavily downscaled (fine for training, not for measuring;
